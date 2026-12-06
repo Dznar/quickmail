@@ -1,0 +1,85 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "quickmail",
+	"main": ".svelte-kit/cloudflare/_worker.js",
+	"compatibility_date": "2025-06-01",
+	"compatibility_flags": ["nodejs_compat", "enable_nodejs_http_modules"],
+	"workers_dev": true,
+
+	// Your Cloudflare account is picked up from `wrangler login`. If you belong
+	// to more than one account, set CLOUDFLARE_ACCOUNT_ID in your environment
+	// or uncomment this and paste the ID from the Cloudflare dashboard sidebar.
+	// "account_id": "",
+
+	// Deploys to <name>.<your-subdomain>.workers.dev out of the box. To serve it
+	// from your own domain instead, uncomment this and make sure the zone is on
+	// the same Cloudflare account.
+	// "routes": [
+	// 	{
+	// 		"pattern": "mail.example.com",
+	// 		"custom_domain": true
+	// 	}
+	// ],
+
+	"assets": {
+		"directory": ".svelte-kit/cloudflare",
+		"binding": "ASSETS"
+	},
+
+	// Prefer `bun run setup` (or `bash scripts/setup.sh`) over editing this by hand.
+	// Mail routes are configured per domain in Admin → Domains. Nightmail is the
+	// default provider for new domains. Nightmail runtime secrets:
+	//   wrangler secret put NIGHTMAIL_API_KEY
+	//   wrangler secret put NIGHTMAIL_WEBHOOK_SECRET
+	// Resend runtime secrets (only if you use Resend):
+	//   wrangler secret put RESEND_API_KEY
+	//   wrangler secret put RESEND_WEBHOOK_SECRET
+	// Optional inbox tabs (TypeSafe):
+	//   wrangler secret put TYPESAFE_API_KEY
+	// Cloudflare Sending uses the send_email binding below.
+	// Locally, put values in .dev.vars (copy .dev.vars.example).
+	//
+	// The optional EMAIL_PROVIDER var picks the provider new domains start with
+	// (nightmail when unset) and, for installs from before per-domain routing,
+	// the provider unpinned legacy domains keep. Upgrading an install that set it
+	// to cloudflare here? Keep that vars block. See "Updating an existing
+	// installation" in the README.
+
+	"version_metadata": { "binding": "CF_VERSION_METADATA" },
+
+	"send_email": [
+		{
+			"name": "EMAIL",
+			"remote": true
+		}
+	],
+
+	// Workers AI, offered to admins as the instance's drafting provider. Unused
+	// (and unbilled) until an admin picks it under Admin › AI drafting.
+	"ai": {
+		"binding": "AI",
+		"remote": true
+	},
+
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "quickmail",
+			// `bun run setup` fills this in, or: wrangler d1 create <name>
+			"database_id": "abe71c18-d7e2-4197-b400-08df2032e1f4",
+			"migrations_dir": "migrations"
+		}
+	],
+
+	"r2_buckets": [
+		{
+			"binding": "ATTACHMENTS",
+			// `bun run setup` creates this, or: wrangler r2 bucket create <name>
+			"bucket_name": "quickmail-attachments","preview_bucket_name": "quickmail-attachments"
+		}
+	],
+
+	"observability": {
+		"enabled": true
+	}
+}
