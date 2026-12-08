@@ -1,10 +1,15 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import type { Domain, EmailProviderKind, MailAddress } from '$lib/types';
-import { parseMailboxSignature } from '$lib/email-signature';
+import {
+	extractSignatureImageIds,
+	normalizeSignaturePayload,
+	parseMailboxSignature
+} from '$lib/email-signature';
 import type { ProviderDomain } from './email-provider';
 import { domainOf, parseEmailAddresses } from './email-address';
 import { chunkIds } from './d1-chunks';
 import { activeApproval, recoverExpiredApprovals } from './domain-approval-leases';
+import { allowedSignatureImageIds, pruneUnusedSignatureImages } from './signature-images';
 
 type DomainRow = {
 	id: string;
@@ -37,6 +42,7 @@ type AddressRow = {
 	label: string | null;
 	is_default: number;
 	signature: string | null;
+	signature_html: string | null;
 	created_at: string;
 };
 
@@ -71,6 +77,7 @@ function mapAddress(row: AddressRow): MailAddress {
 		label: row.label,
 		is_default: row.is_default === 1,
 		signature: row.signature,
+		signature_html: row.signature_html ?? null,
 		created_at: row.created_at
 	};
 }
@@ -157,7 +164,7 @@ export async function setCatchallUser(
 /* -------------------------------------------------------------------------- */
 
 const ADDRESS_SELECT = `SELECT a.id, a.user_id, a.domain_id, d.name AS domain_name, a.address,
-	a.label, a.is_default, a.signature, a.created_at
+	a.label, a.is_default, a.signature, a.signature_html, a.created_at
 	FROM addresses a JOIN domains d ON d.id = a.domain_id`;
 
 export async function listAddressesForUser(
@@ -243,7 +250,7 @@ export async function updateAddress(
 	db: D1Database,
 	userId: string,
 	addressId: string,
-	patch: { label?: string | null; signature?: string | null }
+	patch: { label?: string | null; signature?: string | null; signatureHtml?: string | null; bucket?: R2Bucket }
 ): Promise<MailAddress> {
 	const current = await getAddressForUser(db, userId, addressId);
 	if (!current) {
@@ -251,15 +258,34 @@ export async function updateAddress(
 	}
 
 	const label = patch.label !== undefined ? patch.label?.trim() || null : current.label;
+	const previousImageIds = extractSignatureImageIds(current.signature_html);
 	let signature = current.signature;
-	if (patch.signature !== undefined) {
+	let signatureHtml = current.signature_html ?? null;
+
+	if (patch.signatureHtml !== undefined) {
+		const allowedImageIds =
+			typeof patch.signatureHtml === 'string' && patch.signatureHtml.trim()
+				? await allowedSignatureImageIds(db, userId, patch.signatureHtml)
+				: new Set<string>();
+		const normalized = normalizeSignaturePayload(
+			{ signature: patch.signature, signatureHtml: patch.signatureHtml },
+			{ allowedImageIds }
+		);
+		signature = normalized.text || null;
+		signatureHtml = normalized.html;
+	} else if (patch.signature !== undefined) {
 		signature = parseMailboxSignature(patch.signature ?? '');
+		signatureHtml = null;
 	}
 
 	await db
-		.prepare('UPDATE addresses SET label = ?, signature = ? WHERE id = ? AND user_id = ?')
-		.bind(label, signature, addressId, userId)
+		.prepare('UPDATE addresses SET label = ?, signature = ?, signature_html = ? WHERE id = ? AND user_id = ?')
+		.bind(label, signature, signatureHtml, addressId, userId)
 		.run();
+
+	if (previousImageIds.length > 0 && (patch.signatureHtml !== undefined || patch.signature !== undefined)) {
+		await pruneUnusedSignatureImages(db, patch.bucket, userId, previousImageIds);
+	}
 
 	const saved = await getAddressForUser(db, userId, addressId);
 	if (!saved) throw new Error('Failed to update address');

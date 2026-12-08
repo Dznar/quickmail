@@ -1,6 +1,8 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { MAX_EMAIL_SIGNATURE_LENGTH } from '$lib/email-signature';
-import { getEmailSignature, updateEmailSignature } from '$lib/server/email-signature';
+import {
+	getEmailSignatureRecord,
+	updateEmailSignatureRecord
+} from '$lib/server/email-signature';
 
 export const GET: RequestHandler = async ({ locals, platform }) => {
 	const db = platform?.env.DB;
@@ -8,8 +10,9 @@ export const GET: RequestHandler = async ({ locals, platform }) => {
 		return json({ error: 'Unauthorized' }, { status: 401 });
 	}
 
+	const record = await getEmailSignatureRecord(db, locals.user.id);
 	return json(
-		{ signature: await getEmailSignature(db, locals.user.id) },
+		{ signature: record.text, signatureHtml: record.html },
 		{ headers: { 'Cache-Control': 'no-store' } }
 	);
 };
@@ -20,23 +23,50 @@ export const PATCH: RequestHandler = async ({ request, locals, platform }) => {
 		return json({ error: 'Unauthorized' }, { status: 401 });
 	}
 
-	let body: { signature?: unknown };
+	let body: { signature?: unknown; signatureHtml?: unknown };
 	try {
-		body = (await request.json()) as { signature?: unknown };
+		body = (await request.json()) as { signature?: unknown; signatureHtml?: unknown };
 	} catch {
 		return json({ error: 'Invalid request' }, { status: 400 });
 	}
 
-	if (typeof body.signature !== 'string') {
+	if (body.signature !== undefined && typeof body.signature !== 'string') {
 		return json({ error: 'Signature must be text' }, { status: 400 });
 	}
-	if (body.signature.length > MAX_EMAIL_SIGNATURE_LENGTH) {
+	if (
+		body.signatureHtml !== undefined &&
+		body.signatureHtml !== null &&
+		typeof body.signatureHtml !== 'string'
+	) {
+		return json({ error: 'Signature HTML must be text' }, { status: 400 });
+	}
+	if (body.signature === undefined && body.signatureHtml === undefined) {
+		return json({ error: 'Signature must be text' }, { status: 400 });
+	}
+
+	try {
+		const saved = await updateEmailSignatureRecord(
+			db,
+			locals.user.id,
+			{
+				signature: body.signature as string | undefined,
+				signatureHtml:
+					body.signatureHtml === undefined
+						? body.signature !== undefined
+							? null
+							: undefined
+						: (body.signatureHtml as string | null)
+			},
+			platform?.env.ATTACHMENTS
+		);
 		return json(
-			{ error: `Signature must be ${MAX_EMAIL_SIGNATURE_LENGTH} characters or fewer` },
+			{ ok: true, signature: saved.text, signatureHtml: saved.html },
+			{ headers: { 'Cache-Control': 'no-store' } }
+		);
+	} catch (error) {
+		return json(
+			{ error: error instanceof Error ? error.message : 'Could not save signature' },
 			{ status: 400 }
 		);
 	}
-
-	const signature = await updateEmailSignature(db, locals.user.id, body.signature);
-	return json({ ok: true, signature }, { headers: { 'Cache-Control': 'no-store' } });
 };

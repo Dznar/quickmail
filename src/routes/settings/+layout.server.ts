@@ -1,14 +1,14 @@
 import type { LayoutServerLoad } from './$types';
 import { listApiTokens } from '$lib/server/api-tokens';
-import { getEmailSignature } from '$lib/server/email-signature';
+import { getEmailSignatureRecord } from '$lib/server/email-signature';
 import { listDeviceSessions } from '$lib/server/auth';
 import { listConnectedApps } from '$lib/server/oauth';
 import { readVapidConfiguration } from '$lib/server/push-notifications';
 
 export const load: LayoutServerLoad = async ({ locals, platform }) => {
 	const db = platform?.env.DB;
-	const [signature, apiTokens, devices, connectedApps] = await Promise.all([
-		locals.user && db ? getEmailSignature(db, locals.user.id) : '',
+	const [signatureRecord, apiTokens, devices, connectedApps] = await Promise.all([
+		locals.user && db ? getEmailSignatureRecord(db, locals.user.id) : { text: '', html: null },
 		locals.user && db ? listApiTokens(db, locals.user.id) : [],
 		locals.user && db ? listDeviceSessions(db, locals.user.id, locals.currentSessionId) : [],
 		locals.user && db ? listConnectedApps(db, locals.user.id) : []
@@ -18,7 +18,8 @@ export const load: LayoutServerLoad = async ({ locals, platform }) => {
 	return {
 		domains: locals.domains,
 		addresses: locals.addresses,
-		signature,
+		signature: signatureRecord.text,
+		signatureHtml: signatureRecord.html,
 		apiTokens,
 		push: {
 			configured: Boolean(vapid),

@@ -25,6 +25,7 @@
 	import LocalePicker from './LocalePicker.svelte';
 	import LabelsSettings from './LabelsSettings.svelte';
 	import AiProviderSettings from './AiProviderSettings.svelte';
+	import SignatureEditor from './SignatureEditor.svelte';
 
 	type DeviceSession = {
 		id: string;
@@ -40,6 +41,7 @@
 		domains: Domain[];
 		addresses: MailAddress[];
 		signature: string;
+		signatureHtml: string | null;
 		apiTokens: ApiTokenSummary[];
 		push: { configured: boolean; publicKey: string | null };
 		isAdmin: boolean;
@@ -136,12 +138,17 @@
 	}
 
 	let signature = $state(untrack(() => data.signature));
+	let signatureHtml = $state<string | null>(untrack(() => data.signatureHtml ?? null));
 	let signatureBusy = $state(false);
 	let signatureError = $state('');
 	let signatureSaved = $state(false);
 
 	async function saveSignature(event: SubmitEvent) {
 		event.preventDefault();
+		if (signature.length > MAX_EMAIL_SIGNATURE_LENGTH) {
+			signatureError = `Signature must be ${MAX_EMAIL_SIGNATURE_LENGTH} characters or fewer`;
+			return;
+		}
 		signatureBusy = true;
 		signatureError = '';
 		signatureSaved = false;
@@ -150,7 +157,7 @@
 			const res = await fetch('/api/settings/signature', {
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ signature })
+				body: JSON.stringify({ signature, signatureHtml })
 			});
 			const body = await res.json();
 			if (!res.ok) {
@@ -159,6 +166,7 @@
 			}
 
 			signature = body.signature;
+			signatureHtml = body.signatureHtml ?? null;
 			signatureSaved = true;
 		} catch {
 			signatureError = t('common.networkError');
@@ -406,9 +414,12 @@
 		if (res.ok) edited = body.addresses;
 	}
 
-	async function saveMailboxSignature(id: string, value: string) {
+	async function saveMailboxSignature(id: string, next: { text: string; html: string | null }) {
 		const current = addresses.find((address) => address.id === id);
-		if (!current || (current.signature ?? '') === value.trim()) return;
+		if (!current) return;
+		const sameText = (current.signature ?? '') === next.text.trim();
+		const sameHtml = (current.signature_html ?? null) === (next.html ?? null);
+		if (sameText && sameHtml) return;
 
 		savingId = id;
 		error = '';
@@ -416,7 +427,7 @@
 			const res = await fetch(`/api/addresses/${id}`, {
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ signature: value })
+				body: JSON.stringify({ signature: next.text, signatureHtml: next.html })
 			});
 			const body = await res.json();
 			if (!res.ok) {
@@ -699,18 +710,22 @@
 		<p class="card-hint">{t('settings.signatureHint')}</p>
 
 		<form class="signature-form" onsubmit={saveSignature}>
-			<textarea
-				id="email-signature"
-				bind:value={signature}
-				maxlength={MAX_EMAIL_SIGNATURE_LENGTH}
-				rows="3"
+			<SignatureEditor
+				bind:text={signature}
+				bind:html={signatureHtml}
 				placeholder={'Best,\nEmmanuel'}
-				class="signature-input"
-			></textarea>
+				disabled={signatureBusy}
+			/>
 
 			<div class="signature-actions">
-				<span class="character-count">{signature.length}/{MAX_EMAIL_SIGNATURE_LENGTH}</span>
-				<button type="submit" class="btn-primary" disabled={signatureBusy}>
+				<span class="character-count" class:over-limit={signature.length > MAX_EMAIL_SIGNATURE_LENGTH}>
+					{signature.length}/{MAX_EMAIL_SIGNATURE_LENGTH}
+				</span>
+				<button
+					type="submit"
+					class="btn-primary"
+					disabled={signatureBusy || signature.length > MAX_EMAIL_SIGNATURE_LENGTH}
+				>
 					{signatureBusy ? t('common.saving') : t('common.save')}
 				</button>
 			</div>
@@ -764,16 +779,15 @@
 							</button>
 						{/if}
 					</div>
-					<textarea
-						class="mailbox-signature"
-						rows="2"
-						maxlength={MAX_EMAIL_SIGNATURE_LENGTH}
-						value={address.signature ?? ''}
+					<SignatureEditor
+						compact
+						text={address.signature ?? ''}
+						html={address.signature_html ?? null}
 						placeholder={t('settings.mailboxSignature')}
-						aria-label={t('settings.mailboxSignature')}
+						ariaLabel={t('settings.mailboxSignature')}
 						disabled={savingId === address.id}
-						onchange={(event) => saveMailboxSignature(address.id, event.currentTarget.value)}
-					></textarea>
+						onCommit={(next) => saveMailboxSignature(address.id, next)}
+					/>
 				</li>
 			{/each}
 		</ul>
@@ -1308,22 +1322,6 @@
 		}
 	}
 
-	.signature-input {
-		width: 100%;
-		padding: 0.75rem 0.875rem;
-		resize: vertical;
-		border-radius: 0.75rem;
-		font-size: 0.875rem;
-		line-height: 1.55;
-		background: var(--color-surface-muted);
-		box-shadow: inset 0 0 0 1px var(--color-line);
-		outline: none;
-	}
-
-	.signature-input:focus {
-		box-shadow: inset 0 0 0 1px var(--color-focus-line), 0 0 0 3px var(--color-focus-halo);
-	}
-
 	.signature-actions {
 		display: flex;
 		align-items: center;
@@ -1335,6 +1333,10 @@
 	.character-count {
 		font-size: 0.75rem;
 		color: var(--color-muted);
+	}
+
+	.character-count.over-limit {
+		color: var(--color-danger);
 	}
 
 	.saved {
@@ -1490,26 +1492,6 @@
 	.name-input::placeholder {
 		color: var(--color-muted);
 		font-weight: 400;
-	}
-
-	.mailbox-signature {
-		width: 100%;
-		padding: 0.5rem 0.75rem;
-		resize: vertical;
-		border-radius: 0.625rem;
-		font-size: 0.8125rem;
-		line-height: 1.5;
-		background: var(--color-surface-muted);
-		box-shadow: inset 0 0 0 1px var(--color-line);
-		outline: none;
-	}
-
-	.mailbox-signature:focus {
-		box-shadow: inset 0 0 0 1px var(--color-focus-line), 0 0 0 3px var(--color-focus-halo);
-	}
-
-	.mailbox-signature::placeholder {
-		color: var(--color-muted);
 	}
 
 	.address-domain {

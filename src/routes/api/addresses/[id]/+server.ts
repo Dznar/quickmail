@@ -16,12 +16,15 @@ export const PATCH: RequestHandler = async ({ params, request, locals, platform 
 		isDefault?: boolean;
 		label?: string | null;
 		signature?: string | null;
+		signatureHtml?: string | null;
 	};
-	if (body.label !== undefined || body.signature !== undefined) {
+	if (body.label !== undefined || body.signature !== undefined || body.signatureHtml !== undefined) {
 		try {
 			await updateAddress(db, locals.user.id, params.id!, {
 				label: body.label,
-				signature: body.signature
+				signature: body.signature,
+				signatureHtml: body.signatureHtml,
+				bucket: platform?.env.ATTACHMENTS
 			});
 		} catch (error) {
 			return json(

@@ -93,7 +93,14 @@ export type MailAddress = {
 	is_default: boolean;
 	/** Sign-off for this mailbox. Falls back to the account signature when empty. */
 	signature: string | null;
+	/** Sanitized rich HTML sign-off (including uploaded inline images), when configured. */
+	signature_html?: string | null;
 	created_at: string;
+};
+
+export type EmailSignatureData = {
+	text: string;
+	html: string | null;
 };
 
 /** The mailboxes the sidebar can show. Drafts/Trash/Spam are flags, not folders. */

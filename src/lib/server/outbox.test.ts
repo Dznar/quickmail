@@ -42,6 +42,7 @@ type AddressRow = {
 	label: string | null;
 	is_default: number;
 	signature: string | null;
+	signature_html: string | null;
 	created_at: string;
 };
 
@@ -96,6 +97,7 @@ const defaultAddress: AddressRow = {
 	label: 'Office',
 	is_default: 1,
 	signature: null,
+	signature_html: null,
 	created_at: user.created_at
 };
 
@@ -490,6 +492,80 @@ describe('sendAndStore with an idempotency key', () => {
 
 		assert.equal(sent.length, 2);
 		assert.equal(outbound().length, 2);
+	});
+
+	test('attaches inline signature images and positions them in outbound HTML', async () => {
+		const objects = new Map<string, Uint8Array>();
+		const { db, sqlite } = createTestDb();
+		insertTestUser(sqlite, user.id);
+		sqlite.query(`INSERT INTO domains (id, name) VALUES ('dom-1', 'example.com')`).run();
+		sqlite
+			.query(
+				`INSERT INTO addresses (id, user_id, domain_id, address, is_default)
+				 VALUES ('addr-1', ?, 'dom-1', 'ada@example.com', 1)`
+			)
+			.run(user.id);
+		objects.set('signatures/user-1/sig-img-1/logo.png', Uint8Array.of(137, 80, 78, 71));
+		sqlite
+			.query(
+				`INSERT INTO signature_images (id, user_id, filename, content_type, size_bytes, storage_key)
+				 VALUES ('sig-img-1', ?, 'logo.png', 'image/png', 4, 'signatures/user-1/sig-img-1/logo.png')`
+			)
+			.run(user.id);
+		sqlite
+			.query(
+				`UPDATE users SET email_signature = ?, email_signature_html = ? WHERE id = ?`
+			)
+			.run(
+				'Best,\nAda\nAcme Inc.',
+				'<div>Best,</div><div>Ada</div><div><img data-sig-image="sig-img-1" src="/api/settings/signature/images/sig-img-1" alt="logo.png" width="180" style="width:180px;max-width:100%;height:auto;vertical-align:middle;"></div><div>Acme Inc.</div>',
+				user.id
+			);
+
+		const sent: OutboundMailInput[] = [];
+		const provider = {
+			kind: 'cloudflare',
+			async send(input: OutboundMailInput) {
+				sent.push(input);
+				return { providerId: 'provider-sig' };
+			}
+		} as unknown as EmailProvider;
+		const env = {
+			DB: db,
+			ATTACHMENTS: {
+				put: async (key: string, value: Uint8Array) => {
+					objects.set(key, new Uint8Array(value));
+				},
+				get: async (key: string) => {
+					const bytes = objects.get(key);
+					return bytes ? { arrayBuffer: async () => bytes.slice().buffer } : null;
+				}
+			} as unknown as R2Bucket
+		};
+
+		const { emailId } = await sendAndStore(env, provider, user, {
+			fromAddress: from,
+			to: 'sam@other.test',
+			subject: 'With signature image',
+			html: '<p>Hello Sam</p>',
+			text: 'Hello Sam'
+		});
+
+		assert.equal(sent.length, 1);
+		assert.equal(sent[0].attachments?.length, 1);
+		assert.equal(sent[0].attachments?.[0].disposition, 'inline');
+		assert.equal(sent[0].attachments?.[0].contentId, 'sig-sig-img-1@quickinbox');
+		assert.match(
+			sent[0].html ?? '',
+			/<div>Best,<\/div><div>Ada<\/div><div><img src="cid:sig-sig-img-1@quickinbox" alt="logo\.png" width="180"/
+		);
+		assert.equal(sent[0].text, 'Hello Sam\n\nBest,\nAda\nAcme Inc.');
+
+		const stored = sqlite
+			.query(`SELECT content_disposition, content_id FROM email_attachments WHERE email_id = ?`)
+			.get(emailId) as { content_disposition: string; content_id: string };
+		assert.equal(stored.content_disposition, 'inline');
+		assert.equal(stored.content_id, 'sig-sig-img-1@quickinbox');
 	});
 });
 

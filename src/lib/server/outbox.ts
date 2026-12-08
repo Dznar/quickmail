@@ -1,7 +1,11 @@
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import type { EmailRow, MailAddress, OutboundAttachmentInput, User } from '$lib/types';
-import { appendEmailSignature, pickEmailSignature } from '$lib/email-signature';
-import { base64ByteLength, insertAttachments } from './attachments';
+import {
+	appendEmailSignature,
+	renderSignatureHtmlForEmail,
+	resolveEmailSignature
+} from '$lib/email-signature';
+import { base64ByteLength, insertAttachments, normalizeContentId } from './attachments';
 import {
 	MAX_ATTACHMENT_BYTES,
 	MAX_ATTACHMENTS_PER_EMAIL,
@@ -14,7 +18,8 @@ import {
 	listAddressesForUser
 } from './domains';
 import { parseEmailAddress, parseEmailAddresses } from './email-address';
-import { getEmailSignature } from './email-signature';
+import { getEmailSignatureRecord } from './email-signature';
+import { readSignatureOutboundAttachments } from './signature-images';
 import { stripHtml } from './html';
 import { insertEmail, listThreadMessages } from './mail-store';
 import { initialOutboundStatus, ProviderError, type EmailProvider } from './email-provider';
@@ -156,6 +161,7 @@ export async function resolveReplyFromAddress(
 			address: mailbox,
 			label: null,
 			signature: null,
+			signature_html: null,
 			is_default: false,
 			created_at: new Date().toISOString()
 		};
@@ -281,14 +287,39 @@ export async function sendAndStore(
 		throw new Error('Message body is required');
 	}
 
+	const accountSignature = await getEmailSignatureRecord(env.DB, user.id);
+	const activeSignature = resolveEmailSignature(
+		{ text: from.signature, html: from.signature_html },
+		accountSignature
+	);
+	const { attachments: signatureAttachments, cidByImageId } = activeSignature.html
+		? await readSignatureOutboundAttachments(env.DB, env.ATTACHMENTS, user.id, activeSignature.html)
+		: { attachments: [] as OutboundAttachmentInput[], cidByImageId: new Map<string, string>() };
+	const signatureHtml = activeSignature.html
+		? renderSignatureHtmlForEmail(activeSignature.html, cidByImageId) || null
+		: null;
+
 	const { text, html } = appendEmailSignature({
 		text: bodyText,
 		html: bodyHtml,
-		signature: pickEmailSignature(from.signature, await getEmailSignature(env.DB, user.id))
+		signature: activeSignature.text,
+		signatureHtml
 	});
 
-	const attachments = input.attachments ?? [];
-	assertOutboundAttachments(attachments, input.allowCombinedAttachments);
+	const userAttachments = input.attachments ?? [];
+	assertOutboundAttachments(userAttachments, input.allowCombinedAttachments);
+	const existingContentIds = new Set(
+		userAttachments.map((file) => normalizeContentId(file.contentId)).filter(Boolean)
+	);
+	const addedSignatureAttachments = signatureAttachments.filter(
+		(file) => !existingContentIds.has(normalizeContentId(file.contentId))
+	);
+	const attachments = [...userAttachments, ...addedSignatureAttachments];
+	if (addedSignatureAttachments.length > 0) {
+		assertTotalAttachmentBytes(
+			attachments.reduce((sum, attachment) => sum + base64ByteLength(attachment.content), 0)
+		);
+	}
 
 	if (input.apiPolicy && !input.apiPolicy.enabled) {
 		throw new SendPolicyError(
@@ -403,7 +434,7 @@ export async function sendAndStore(
 
 	if (attachments.length > 0) {
 		await insertAttachments(env.DB, env.ATTACHMENTS, emailId, attachments, {
-			enforceCountLimit: !input.allowCombinedAttachments
+			enforceCountLimit: !input.allowCombinedAttachments && addedSignatureAttachments.length === 0
 		});
 	}
 

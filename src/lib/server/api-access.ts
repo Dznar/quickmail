@@ -198,7 +198,16 @@ const MOBILE_SESSION_ROUTES: Array<Pick<RouteRule, 'method' | 'match'>> = [
 	{ method: 'GET', match: (pathname) => pathname === '/api/devices' },
 	{ method: 'DELETE', match: (pathname) => /^\/api\/devices\/[^/]+$/.test(pathname) },
 	{ method: 'GET', match: (pathname) => pathname === '/api/settings/signature' },
-	{ method: 'PATCH', match: (pathname) => pathname === '/api/settings/signature' }
+	{ method: 'PATCH', match: (pathname) => pathname === '/api/settings/signature' },
+	{ method: 'POST', match: (pathname) => pathname === '/api/settings/signature/images' },
+	{
+		method: 'GET',
+		match: (pathname) => /^\/api\/settings\/signature\/images\/[^/]+$/.test(pathname)
+	},
+	{
+		method: 'DELETE',
+		match: (pathname) => /^\/api\/settings\/signature\/images\/[^/]+$/.test(pathname)
+	}
 ];
 
 export function canAccessDuringFirstLogin(pathname: string, method: string): boolean {
